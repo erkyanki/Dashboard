@@ -575,9 +575,10 @@
     </div>
 
     <script>
-        // ÖNEMLI: Bu URL'yi kendi Google Sheets API endpoint'inizle değiştirin
-        // Ya da n8n webhook URL'nizi kullanın
-        const API_URL = 'https://erkyanki.app.n8n.cloud/webhook/get-reports'; // BURASI DEĞİŞECEK
+        // GOOGLE SHEETS AYARLARI
+        const SHEET_ID = '1FQruuMH1YU1D3PwkfeerNLsxQLJYwYSvDByIVn2HKJQ'; // Örnek: 1a2b3c4d5e6f7g8h9i0
+        const SHEET_NAME = 'Dashboard_Data'; // Tab ismi
+        const SHEET_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&sheet=${SHEET_NAME}`;
 
         let allReports = [];
         let currentReportId = null;
@@ -624,6 +625,8 @@
         // Sayfa yüklendiğinde verileri çek
         window.addEventListener('load', () => {
             loadReports();
+            // Her 30 saniyede bir otomatik yenile
+            setInterval(loadReports, 30000);
         });
 
         // Arama ve filtreleme
@@ -631,92 +634,130 @@
         document.getElementById('statusFilter').addEventListener('change', filterReports);
         document.getElementById('typeFilter').addEventListener('change', filterReports);
 
-        // Verileri yükle
+        // Google Sheets'ten verileri yükle
         async function loadReports() {
             try {
-                // DEMO VERİSİ - Gerçek API'nizle değiştirin
-                const rawReports = [
-                    {
-                        id: 1,
-                        tarih: '30.12.2024 14:35',
-                        durumTipi: 'Yangın',
-                        konum: 'A Blok, 3. Kat, 305',
-                        bildirenKisi: 'Ahmet Yılmaz',
-                        telefon: '0555 123 45 67',
-                        aciklama: 'Mutfakta yangın başladı, acil müdahale gerekiyor!',
-                        timestamp: new Date('2024-12-30 14:35')
-                    },
-                    {
-                        id: 2,
-                        tarih: '30.12.2024 13:20',
-                        durumTipi: 'Deprem',
-                        konum: 'B Blok, 5. Kat',
-                        bildirenKisi: 'Ayşe Demir',
-                        telefon: '0532 987 65 43',
-                        aciklama: 'Deprem sonrası çatlaklar oluştu',
-                        timestamp: new Date('2024-12-30 13:20')
-                    },
-                    {
-                        id: 3,
-                        tarih: '30.12.2024 10:15',
-                        durumTipi: 'Su Baskını',
-                        konum: 'C Blok, Zemin Kat',
-                        bildirenKisi: 'Fatma Öz',
-                        telefon: '0541 456 78 90',
-                        aciklama: 'Boru patlaması, su basmaya başladı',
-                        timestamp: new Date('2024-12-30 10:15')
-                    },
-                    {
-                        id: 4,
-                        tarih: '30.12.2024 09:00',
-                        durumTipi: 'Elektrik Kesintisi',
-                        konum: 'D Blok, Tüm Katlar',
-                        bildirenKisi: 'Mehmet Can',
-                        telefon: '0545 321 09 87',
-                        aciklama: 'Binada elektrik yok, asansörler çalışmıyor',
-                        timestamp: new Date('2024-12-30 09:00')
-                    }
-                ];
-
-                // Otomatik atama ve durum belirleme
-                allReports = rawReports.map(report => {
-                    const assignment = autoAssignments[report.durumTipi];
-                    const minutesPassed = Math.floor((new Date() - report.timestamp) / 60000);
+                console.log('📊 Google Sheets\'ten veriler çekiliyor...');
+                
+                const response = await fetch(SHEET_URL);
+                const text = await response.text();
+                
+                // Google Sheets JSON formatını temizle
+                const jsonString = text.substring(47).slice(0, -2);
+                const data = JSON.parse(jsonString);
+                
+                // Satırları parse et
+                const rows = data.table.rows;
+                
+                if (!rows || rows.length === 0) {
+                    console.log('❌ Henüz veri yok');
+                    allReports = [];
+                    renderReports(allReports);
+                    updateStats();
+                    return;
+                }
+                
+                // Verileri düzenle
+                allReports = rows.map((row, index) => {
+                    const cells = row.c;
                     
-                    let durum, durumDetay;
+                    // Null kontrolü
+                    const getValue = (cell) => cell && cell.v ? cell.v : '';
                     
-                    // Otomatik durum belirleme
-                    if (minutesPassed < 5) {
-                        durum = 'Yeni';
+                    const id = getValue(cells[0]) || index + 1;
+                    const tarih = getValue(cells[1]);
+                    const durumTipi = getValue(cells[2]) || 'Diğer';
+                    const konum = getValue(cells[3]) || 'Belirtilmedi';
+                    const bildirenKisi = getValue(cells[4]) || 'Bilinmiyor';
+                    const telefon = getValue(cells[5]) || 'Yok';
+                    const aciklama = getValue(cells[6]) || '';
+                    const durum = getValue(cells[7]) || 'Yeni';
+                    const timestampUnix = getValue(cells[8]) || Date.now();
+                    
+                    // Otomatik görevli atama
+                    const assignment = autoAssignments[durumTipi] || autoAssignments['Diğer'];
+                    
+                    // Zamana göre durum belirleme
+                    const timestamp = new Date(timestampUnix);
+                    const minutesPassed = Math.floor((new Date() - timestamp) / 60000);
+                    
+                    let autoStatus, durumDetay;
+                    
+                    // Manuel durum varsa onu kullan, yoksa otomatik belirle
+                    if (durum === 'Çözüldü') {
+                        autoStatus = 'Çözüldü';
+                        durumDetay = 'Durum çözüldü olarak işaretlendi';
+                    } else if (minutesPassed < 5) {
+                        autoStatus = 'Yeni';
                         durumDetay = 'Bildirim yeni alındı, ekip bilgilendirildi';
                     } else if (minutesPassed < 30) {
-                        durum = 'Yolda';
+                        autoStatus = 'Yolda';
                         durumDetay = 'Ekip olay yerine hareket etti';
                     } else if (minutesPassed < 120) {
-                        durum = 'Olay Yerinde';
+                        autoStatus = 'Olay Yerinde';
                         durumDetay = 'Ekip olay yerinde, müdahale ediliyor';
                     } else {
-                        durum = 'Çözüldü';
-                        durumDetay = 'Durum kontrol altına alındı ve çözüldü';
+                        autoStatus = 'Çözüldü';
+                        durumDetay = 'Durum kontrol altına alındı';
                     }
 
                     return {
-                        ...report,
+                        id: id,
+                        tarih: tarih,
+                        durumTipi: durumTipi,
+                        konum: konum,
+                        bildirenKisi: bildirenKisi,
+                        telefon: telefon,
+                        aciklama: aciklama,
+                        durum: autoStatus,
+                        durumDetay: durumDetay,
                         gorevli: assignment.gorevli,
                         gorevliBirim: assignment.birim,
                         gorevliTelefon: assignment.telefon,
-                        durum: durum,
-                        durumDetay: durumDetay,
-                        atamaTarihi: report.tarih,
-                        gorevliNot: null
+                        atamaTarihi: tarih,
+                        gorevliNot: null,
+                        timestamp: timestamp
                     };
                 });
 
+                console.log(`✅ ${allReports.length} kayıt yüklendi!`);
+                
                 renderReports(allReports);
                 updateStats();
+                
             } catch (error) {
-                console.error('Veri yüklenirken hata:', error);
+                console.error('❌ Veri yüklenirken hata:', error);
+                
+                // Hata durumunda demo veriyi göster
+                showDemoData();
             }
+        }
+        
+        // Demo veri (Google Sheets erişilemezse)
+        function showDemoData() {
+            console.log('⚠️ Google Sheets\'e erişilemiyor, demo veri gösteriliyor');
+            
+            allReports = [
+                {
+                    id: 1,
+                    tarih: new Date().toLocaleString('tr-TR'),
+                    durumTipi: 'Yangın',
+                    konum: 'A Blok, 3. Kat, 305',
+                    bildirenKisi: 'Demo Kullanıcı',
+                    telefon: '0555 123 45 67',
+                    aciklama: 'Google Sheets bağlantısı kurulamadı. Lütfen SHEET_ID değerini kontrol edin.',
+                    durum: 'Yeni',
+                    durumDetay: 'Demo veri',
+                    gorevli: 'İtfaiye Ekibi',
+                    gorevliBirim: 'Yangın Söndürme Birimi',
+                    gorevliTelefon: '110',
+                    atamaTarihi: new Date().toLocaleString('tr-TR'),
+                    timestamp: new Date()
+                }
+            ];
+            
+            renderReports(allReports);
+            updateStats();
         }
 
         // Tabloyu render et
